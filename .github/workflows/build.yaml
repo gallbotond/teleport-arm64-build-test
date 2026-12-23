@@ -1,0 +1,66 @@
+name: Build Teleport ARM64 image
+
+# Feasibility test: builds the image and smoke-tests it. Pushes nothing.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.version }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - version: v18.11.10
+            node: sha256:ccc4297f4a591c7e166f5dcfa294be1a24dbc8918fe6780abd550e33941c5e19
+            centos7: sha256:b1a91bfb261b55a069fc3bf659a55a60c84405c0a9d12ad9b3eb852f4ff2ffc4
+          - version: v19.0.2
+            node: sha256:0cfb26fa6f1f19297e8fc796859f2cdbad37dc5898252bdc4a77ddf3395faf1b
+            centos7: sha256:d7dc41ff2187bf467b6732ab5ada3a70904c55df961a344f1039efc7e303e147
+    env:
+      VERSION: ${{ matrix.version }}
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Runner resources
+        run: nproc; free -h; df -h /
+
+      - name: Build and smoke-test
+        run: |
+          build() {
+            docker buildx build --progress=plain --platform linux/arm64 \
+              --build-arg TELEPORT_VERSION="$VERSION" \
+              --build-arg BUILD_JOBS="$(nproc)" \
+              --build-arg BUILDBOX_NODE=ghcr.io/gravitational/teleport-buildbox-node@${{ matrix.node }} \
+              --build-arg BUILDBOX_CENTOS7=ghcr.io/gravitational/teleport-buildbox-centos7@${{ matrix.centos7 }} \
+              "$@" .
+          }
+          build --target runtime-image --tag "teleport:$VERSION" --load
+          build --target runtime-image-smoke
+
+      - name: Check image
+        run: |
+          docker image inspect "teleport:$VERSION" \
+            --format '{{.Architecture}} {{.Config.User}} {{.Size}}' | tee image.txt
+          grep -q '^arm64 65532:65532 ' image.txt
+          docker run --rm --entrypoint /usr/local/bin/teleport "teleport:$VERSION" version \
+            | tee version.txt
+          grep -F "Teleport $VERSION" version.txt
+
+      - name: Disk use
+        if: always()
+        run: df -h /; docker system df
+
+      - name: Fixable CRITICAL vulnerabilities
+        run: |
+          docker save "teleport:$VERSION" -o image.tar
+          docker run --rm -v "$PWD:/w" docker.io/aquasec/trivy:0.74.0 image \
+            --input /w/image.tar --scanners vuln --severity CRITICAL \
+            --ignore-unfixed --exit-code 1 --no-progress
