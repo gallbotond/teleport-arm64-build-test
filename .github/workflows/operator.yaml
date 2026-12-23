@@ -1,0 +1,43 @@
+name: Build Teleport operator ARM64 image
+
+# Feasibility test: builds the image and smoke-tests it. Pushes nothing.
+on:
+  push:
+    branches: [operator]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: operator v19.0.2
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    env:
+      IMAGE: operator:test
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Build and smoke-test
+        run: |
+          build() {
+            docker buildx build --progress=plain --platform linux/arm64 \
+              --file operator.Dockerfile \
+              --build-arg TELEPORT_VERSION=v19.0.2 \
+              --build-arg BUILD_JOBS="$(nproc)" "$@" .
+          }
+          build --target operator-image --tag "$IMAGE" --load
+          build --target operator-image-smoke
+
+      - name: Check image
+        run: |
+          docker image inspect "$IMAGE" --format '{{.Id}} {{.Architecture}} {{.Config.User}}' | tee image.txt
+          grep -q ' arm64 65532:65532$' image.txt
+          docker save "$IMAGE" -o image.tar
+          ls -l image.tar
+
+      - name: Fixable CRITICAL vulnerabilities
+        run: |
+          docker run --rm -v "$PWD:/w" docker.io/aquasec/trivy:0.74.0 image \
+            --input /w/image.tar --scanners vuln --severity CRITICAL \
+            --ignore-unfixed --exit-code 1 --no-progress
